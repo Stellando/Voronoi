@@ -210,6 +210,7 @@
 <nav>
     <div class="nav-content">
         <h3>Voronoi Project</h3>
+        <a href="#revision">新版工作台</a>
         <a href="#info">1. 基本資料</a>
         <a href="#specs">2. 軟體規格書</a>
         <a href="#manual">3. 軟體說明</a>
@@ -228,6 +229,24 @@
         <p><strong>姓名：</strong> 吳少棠 (Wu Shao-Tang)</p>
         <p><strong>學號：</strong> M143040047</p>
     </header>
+
+    <section id="revision">
+        <h2>新版工作台</h2>
+        <p>雙擊 <code>M143040047.exe</code> 開啟 Windows 版。若使用 Python 3.9 以上，可在此資料夾執行 <code>python M143040047.py</code>。</p>
+        <ol>
+            <li>在畫布上點選座標，或按「載入點集」開啟作業測資。使用「上一組／下一組」切換多組資料，按「查看座標」檢查原始輸入。</li>
+            <li>按「直接完成」一次顯示結果。按「逐步執行」依序查看分割、基本情況、子圖、合併分界與裁切結果。可用上一／下一步、方向鍵或下方進度滑桿切換畫面。</li>
+            <li>在「圖層」開關凸包、合併凸包和 Voronoi 頂點。用「匯出結果」儲存完整結果的 P／E 整數文字檔，或按「匯入結果」重看先前輸出。</li>
+        </ol>
+        <div class="img-container">
+            <img src="voronoi_workbench.png" alt="新版幾何工作台的裁切完成步驟，顯示兩組站點、子圖、合併分界、凸包與 Voronoi 頂點">
+            <div class="caption">新版工作台的逐步執行畫面</div>
+        </div>
+        <h3>新版合併與驗證</h3>
+        <p>先把點集沿跨度較大的座標軸分成兩半，遞迴求出各組圖。合併時以對組站點的中垂線裁切區域，最後把左右站點之間仍有效的邊標成合併分界。座標重複時共用一個區域，原始輸入的點數與座標仍可檢視及匯出。</p>
+        <p>兩份作業測資共 40 組皆通過。額外驗證共線、共圓、規則格點、重複點與 5,000 個隨機輸入點。相同點集的直接完成結果與最後一步一致。</p>
+        <p>下方保留初版作業報告與截圖。第 4 節的合併線追蹤是在 <code>hello.py</code> 與 <code>datastructer.py</code> 保存的初版實作。</p>
+    </section>
 
     <section id="specs">
         <h2>2. 軟體規格書</h2>
