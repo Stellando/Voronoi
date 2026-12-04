@@ -12,6 +12,7 @@ import threading
 import time
 from dataclasses import dataclass
 from fractions import Fraction
+from functools import cache
 from itertools import combinations
 from pathlib import Path
 from typing import Optional
@@ -277,6 +278,15 @@ def with_edges(layer, edges, scale):
     return Layer(layer.sites, layer.hull, visible_edges(edges, scale))
 
 
+@cache
+def step_count(site_count):
+    if site_count <= 3:
+        return int(site_count > 0)
+    mid = site_count // 2
+    # 每個非葉節點有分割、合併前、合併分界、裁切完成四幀。
+    return 4 + step_count(mid) + step_count(site_count - mid)
+
+
 def solve_node(sites, scale, frames, depth):
     if len(sites) <= 3:
         diagram = base_diagram(sites)
@@ -287,6 +297,8 @@ def solve_node(sites, scale, frames, depth):
                 3: "保留三個站點間有效的中垂線。共線時留下相鄰站點的分界。",
             }[len(sites)]
             frames.append(Frame("基本情況", detail, depth, with_edges(input_layer(sites, scale), diagram.edges, scale)))
+            if depth:
+                yield
         return diagram
 
     mid = len(sites) // 2
@@ -299,6 +311,7 @@ def solve_node(sites, scale, frames, depth):
             "分割", "以 X 座標排序後從中間分成左右兩組。X 相同時依 Y 座標排序。",
             depth, left_input, right_input, hull,
         ))
+        yield
     left = yield from solve_node(left_sites, scale, frames, depth + 1)
     right = yield from solve_node(right_sites, scale, frames, depth + 1)
     start, finish = common_tangents(sites, split)
@@ -320,24 +333,29 @@ def solve_node(sites, scale, frames, depth):
         yield
 
     chain = trace_merge_chain(left, right, start, finish, split)
-    across = Subdiagram.build(sites, chain).neighbors
-    left_trimmed = trim_subdiagram(left, across)
-    right_trimmed = trim_subdiagram(right, across)
     if frames is not None:
         seam = visible_edges(chain, scale)
         frames.append(Frame(
             "合併分界", "沿中垂線走到下一條子圖邊，換成相鄰站點後繼續。紅線是走訪得到的分界。",
             depth, left_before, right_before, hull, seam,
         ))
+        yield
+
+    across = Subdiagram.build(sites, chain).neighbors
+    left_trimmed = trim_subdiagram(left, across)
+    right_trimmed = trim_subdiagram(right, across)
+    if frames is not None:
         frames.append(Frame(
             "裁切完成", "沿合併分界裁去子圖跨進對側區域的邊，留下這一層的 Voronoi 圖。",
             depth, with_edges(left_input, left_trimmed, scale), with_edges(right_input, right_trimmed, scale), hull, seam,
         ))
+        if depth:
+            yield
     return Subdiagram.build(sites, left_trimmed | right_trimmed | chain)
 
 
 class Calculation:
-    """同一個分治程序可以跑到下一個合併前，或接續執行到結束。"""
+    """同一個分治程序可以逐幀暫停，或接續執行到結束。"""
 
     def __init__(self, points, record_steps):
         # 重複座標共用一個區域，GUI 仍保留原始資料供檢視及匯出。
@@ -346,7 +364,7 @@ class Calculation:
         self.frames = [] if record_steps else None
         self.work = solve_node(self.sites, self.scale, self.frames, 0)
 
-    def advance(self, pause_before_merge):
+    def advance(self, pause_at_frame):
         while True:
             try:
                 next(self.work)
@@ -361,12 +379,12 @@ class Calculation:
                     )
                 layer = with_edges(input_layer(sites, scale), complete.value.edges, scale)
                 return Diagram(layer, tuple(self.frames or ()), child_hulls)
-            if pause_before_merge:
+            if pause_at_frame:
                 return None
 
 
 def solve_voronoi(points, record_steps=False):
-    return Calculation(points, record_steps).advance(pause_before_merge=False)
+    return Calculation(points, record_steps).advance(pause_at_frame=False)
 
 
 def voronoi_vertices(edges):
@@ -851,6 +869,9 @@ class VoronoiGUI:
     def start_compute(self, step):
         if self.pending or not self.points:
             return
+        if step and self.calculation is not None and self.frame_index + 1 < len(self.frames):
+            self.set_frame(self.frame_index + 1)
+            return
         if not step and self.calculation is None and self.diagram is not None and self.mode != "imported":
             self.mode = "result"
             self.refresh()
@@ -871,7 +892,7 @@ class VoronoiGUI:
         try:
             if calculation is None:
                 calculation = Calculation(points, record_steps=step)
-            result = calculation.advance(pause_before_merge=step)
+            result = calculation.advance(pause_at_frame=step)
         except Exception as error:
             self.result_queue.put((None, None, step, 0, error))
         else:
@@ -942,22 +963,22 @@ class VoronoiGUI:
         showing_result = self.mode in ("result", "imported")
         result_edges = diagram.layer.edges if showing_result else ()
         phase = "準備點集"
-        detail = "點擊畫布取點，或載入文字檔。Run 執行到最後，Step by step 在每次合併前暫停。"
+        detail = "點擊畫布取點，或載入文字檔。Run 執行到最後，Step by step 從第一步開始。"
         if working:
             phase, detail = "計算中…", f"正在處理 {len(self.points):,} 個輸入點。"
         elif frame:
             phase = f"{frame.phase}  ·  深度 {frame.depth}"
             detail = frame.detail
-            if resume_step:
+            if resume_step and frame.phase == "合併前":
                 phase = f"合併前暫停  ·  深度 {frame.depth}"
             elif self.calculation is None and self.frame_index + 1 == len(self.frames):
-                phase = "逐步執行完成"
+                phase = f"{frame.phase}  ·  完成"
         elif self.mode == "result":
             phase, detail = "結果就緒", "可切換圖層、匯出結果，或直接點擊畫布繼續取點。"
         elif self.mode == "imported":
             phase, detail = "已匯入結果", "目前顯示檔案中的 P／E 資料。也可以用原始站點重新計算。"
         elif self.points:
-            detail = "點集已就緒。Run 顯示結果，Step by step 跑到下一個合併前。"
+            detail = "點集已就緒。Run 顯示結果，Step by step 從分割點集開始。"
 
         if self.reached_terminator and not working:
             detail = END_OF_POINTS
@@ -996,12 +1017,13 @@ class VoronoiGUI:
             metrics.append(edge_summary)
         self.metrics.configure(text="   ·   ".join(metrics))
 
-        step_total = len(self.frames) if stepping else 0
+        available_steps = len(self.frames) if stepping else 0
         self.updating_slider = True
-        self.timeline.configure(to=max(2, step_total))
+        self.timeline.configure(to=max(2, available_steps))
         self.timeline.set(self.frame_index + 1 if stepping else 1)
         self.updating_slider = False
-        self.frame_count.configure(text=f"{self.frame_index + 1:,}/{step_total:,}" if stepping else "— / —")
+        total = step_count(len(points) - duplicates) if stepping else 0
+        self.frame_count.configure(text=f"{self.frame_index + 1:,}/{total:,}" if stepping else "— / —")
         for widget, enabled in (
             (self.load_button, True), (self.import_button, True),
             (self.prev_group_button, self.group_index > 0),
@@ -1011,8 +1033,8 @@ class VoronoiGUI:
             (self.clear_button, bool(self.points) or diagram is not None),
             (self.coords_button, bool(self.points)), (self.export_button, diagram is not None),
             (self.back_step_button, stepping and self.frame_index > 0),
-            (self.next_step_button, stepping and (self.frame_index + 1 < step_total or resume_step)),
-            (self.timeline, step_total > 1),
+            (self.next_step_button, stepping and (self.frame_index + 1 < available_steps or resume_step)),
+            (self.timeline, available_steps > 1),
         ):
             widget.state(["!disabled"] if enabled and not working else ["disabled"])
         self.update_legend(frame, showing_result)
