@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # $LAN=PYTHON$
 # M143040047 吳少棠
-"""Voronoi 分治演示。僅使用 Python 標準函式庫。"""
+"""Shamos–Hoey Voronoi 分治演示。僅使用 Python 標準函式庫。"""
 
 from __future__ import annotations
 
@@ -10,6 +10,8 @@ import queue
 import threading
 import time
 from dataclasses import dataclass
+from fractions import Fraction
+from itertools import combinations
 from pathlib import Path
 from typing import Optional
 import tkinter as tk
@@ -18,12 +20,11 @@ from tkinter import filedialog, messagebox, ttk
 
 SIZE = 600
 EDGE_TOL = 1e-8
-CORNERS = ((0., 0.), (SIZE, 0.), (SIZE, SIZE), (0., SIZE))
-
 Point = tuple[float, float]
-# 多邊形依序儲存頂點及該頂點的入邊來源。None 代表畫布邊界。
-Polygon = list[tuple[Point, Optional[Point]]]
-Cells = dict[Point, Polygon]
+Site = tuple[int, int]
+SitePair = tuple[Site, Site]
+# 缺少下界／上界時分別代表負無窮／正無窮。
+Interval = tuple[Optional[Fraction], Optional[Fraction]]
 
 
 @dataclass(frozen=True)
@@ -49,6 +50,7 @@ class Frame:
     right: Layer | None = None
     merged_hull: tuple[Point, ...] = ()
     seam: tuple[Edge, ...] = ()
+    tangents: tuple[tuple[Point, Point], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -58,200 +60,277 @@ class Diagram:
     child_hulls: tuple[tuple[Point, ...], ...] = ()
 
 
-@dataclass(frozen=True)
-class Partition:
-    sites: tuple[Point, ...]
-    bounds: tuple[float, float, float, float]
-    axis: int
-    left: 'Partition | None' = None
-    right: 'Partition | None' = None
+def orientation(a, b, c):
+    return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
 
-    @classmethod
-    def split(cls, sites):
-        x, y = zip(*sites)
-        bounds = min(x), min(y), max(x), max(y)
-        axis = int(bounds[3] - bounds[1] > bounds[2] - bounds[0])
-        if len(sites) <= 3:
-            return cls(sites, bounds, axis)
-        ordered = tuple(sorted(sites, key=lambda p: (p[axis], p[1 - axis])))
-        mid = len(ordered) // 2
-        return cls(ordered, bounds, axis, cls.split(ordered[:mid]), cls.split(ordered[mid:]))
+
+def hull_chain(points, *, keep_collinear=False):
+    chain = []
+    for point in points:
+        while len(chain) >= 2:
+            turn = orientation(chain[-2], chain[-1], point)
+            if turn > 0 or (turn == 0 and keep_collinear):
+                break
+            chain.pop()
+        chain.append(point)
+    return chain
+
+
+def hull_of_sorted(sites):
+    if len(sites) <= 2:
+        return tuple(sites)
+    return tuple(hull_chain(sites)[:-1] + hull_chain(reversed(sites))[:-1])
 
 
 def convex_hull(sites):
     """單調鏈凸包，整組共線時保留兩個端點。"""
-    ordered = sorted(set(sites))
-    if len(ordered) <= 2:
-        return tuple(ordered)
-
-    def chain(points):
-        result = []
-        for p in points:
-            while len(result) >= 2:
-                (ax, ay), (bx, by) = result[-2:]
-                cross = (bx - ax) * (p[1] - ay) - (by - ay) * (p[0] - ax)
-                if cross > 0:
-                    break
-                result.pop()
-            result.append(p)
-        return result
-
-    return tuple(chain(ordered)[:-1] + chain(reversed(ordered))[:-1])
+    return hull_of_sorted(sorted(set(sites)))
 
 
-def clip_cell(polygon, site, other):
-    """裁切至 site 的半平面：保留離 site 比 other 近的那一側。"""
-    px, py = site
-    dx, dy = other[0] - px, other[1] - py
-    length = math.hypot(dx, dy)
-    nx, ny = dx / length, dy / length
-    mx, my = px + dx / 2, py + dy / 2
-    distances = [((x - mx) * nx + (y - my) * ny) for (x, y), _ in polygon]
-    if all(d <= 0 for d in distances):
-        return polygon
-    if all(d >= 0 for d in distances):
-        return []
-
-    result = []
-    previous, _ = polygon[-1]
-    before = distances[-1]
-    for (current, source), after in zip(polygon, distances):
-        if (before <= 0) != (after <= 0):
-            ratio = before / (before - after)
-            intersection = (
-                previous[0] + ratio * (current[0] - previous[0]),
-                previous[1] + ratio * (current[1] - previous[1]),
-            )
-            # 從外入內時，交點的入邊是剛新增的中垂線。
-            result.append((intersection, source if before <= 0 else other))
-        if after <= 0:
-            result.append((current, source))
-        previous, before = current, after
-    return result
+def exact_sites(sites):
+    """以共同的二進位分母轉成整數，保留原輸入所表示的精確座標。"""
+    ratios = [(x.as_integer_ratio(), y.as_integer_ratio()) for x, y in sites]
+    scale = max(den for pair in ratios for _, den in pair)
+    scaled = tuple((x * (scale // dx), y * (scale // dy)) for (x, dx), (y, dy) in ratios)
+    return scaled, scale
 
 
-def box_distance2(point, bounds):
-    x, y = point
-    x0, y0, x1, y1 = bounds
-    dx = max(x0 - x, 0., x - x1)
-    dy = max(y0 - y, 0., y - y1)
-    return dx * dx + dy * dy
+@dataclass(frozen=True)
+class Bisector:
+    origin: Site
+    direction: Site
+
+    @classmethod
+    def between(cls, pair):
+        (ax, ay), (bx, by) = pair
+        # 線上座標是 (origin + t * direction) / 2。
+        return cls((ax + bx, ay + by), (ay - by, bx - ax))
+
+    def constraint(self, site, other):
+        """離 site 至少和離 other 一樣近，寫成 offset + slope * t <= 0。"""
+        dx, dy = other[0] - site[0], other[1] - site[1]
+        x, y = self.origin
+        vx, vy = self.direction
+        return dx * (x - site[0] - other[0]) + dy * (y - site[1] - other[1]), dx * vx + dy * vy
+
+    def project(self, t, scale):
+        den = 2 * scale * t.denominator
+        return tuple(
+            (x * t.denominator + v * t.numerator) / den
+            for x, v in zip(self.origin, self.direction)
+        )
 
 
-def trim_against(polygon, site, opponents):
-    if not polygon:
-        return polygon
-    if opponents.left is None:
-        for other in opponents.sites:
-            polygon = clip_cell(polygon, site, other)
-            if not polygon:
-                break
-        return polygon
-
-    # 對任何固定對手，平方距離差是一次式。若所有頂點都比對方整個
-    # 包圍盒更靠近本站點，則對方子樹不可能切到此多邊形。
-    px, py = site
-    if all(
-        box_distance2(p, opponents.bounds) >
-        (p[0] - px) ** 2 + (p[1] - py) ** 2 + 1e-7
-        for p, _ in polygon
-    ):
-        return polygon
-
-    near, far = opponents.left, opponents.right
-    if box_distance2(site, near.bounds) > box_distance2(site, far.bounds):
-        near, far = far, near
-    polygon = trim_against(polygon, site, near)
-    return trim_against(polygon, site, far)
+def restrict_edge(line, interval, owner, neighbors):
+    """求共享邊仍位於 owner Voronoi 區域內的參數範圍。"""
+    lower, upper = interval
+    for other in neighbors:
+        offset, slope = line.constraint(owner, other)
+        if slope > 0:
+            # 先比整數，只有縮小範圍時才建立並約分 Fraction。
+            if upper is None or -offset * upper.denominator < slope * upper.numerator:
+                upper = Fraction(-offset, slope)
+        elif slope < 0:
+            if lower is None or -offset * lower.denominator < slope * lower.numerator:
+                lower = Fraction(-offset, slope)
+        elif offset > 0:
+            return None
+        if lower is not None and upper is not None and lower >= upper:
+            return None
+    return lower, upper
 
 
-def cell_edges(cells):
-    """依站點對合併相鄰區域的共用邊，捨去畫布框線及零長度邊。"""
+@dataclass
+class Subdiagram:
+    edges: dict[SitePair, Interval]
+    neighbors: dict[Site, list[Site]]
+
+    @classmethod
+    def build(cls, sites, edges):
+        neighbors = {site: [] for site in sites}
+        for a, b in edges:
+            neighbors[a].append(b)
+            neighbors[b].append(a)
+        return cls(edges, neighbors)
+
+
+def base_diagram(sites):
     edges = {}
-    for site, polygon in cells.items():
-        if not polygon:
-            continue
-        start, _ = polygon[-1]
-        for end, other in polygon:
-            if other is not None and math.dist(start, end) > EDGE_TOL:
-                pair = tuple(sorted((site, other)))
-                # 優先採用字典序較小的站點所算出的端點。
-                if pair not in edges or site == pair[0]:
-                    edges[pair] = Edge(pair, *sorted((start, end)))
-            start = end
-    return tuple(edges.values())
+    for a, b in combinations(sites, 2):
+        pair = a, b
+        interval = restrict_edge(Bisector.between(pair), (None, None), a, sites)
+        if interval is not None:
+            edges[pair] = interval
+    return Subdiagram.build(sites, edges)
 
 
-def make_layer(node, cells=None):
-    return Layer(node.sites, convex_hull(node.sites), cell_edges(cells) if cells is not None else ())
+def bridge(chain, split):
+    """從依 X、Y 遞增的凸包鏈找唯一一條跨越分割位置的相鄰邊。"""
+    return next((a, b) for a, b in zip(chain, chain[1:]) if a <= split < b)
 
 
-def solve_node(node, frames, depth):
-    if node.left is None:
-        cells = {}
-        for site in node.sites:
-            polygon = [(corner, None) for corner in CORNERS]
-            for other in node.sites:
-                if other != site:
-                    polygon = clip_cell(polygon, site, other)
-            cells[site] = polygon
+def common_tangents(sites, split):
+    # 保留凸包邊上的共線站點，切點必須是分界兩側相鄰的站點。
+    lower = hull_chain(sites, keep_collinear=True)
+    upper = hull_chain(reversed(sites), keep_collinear=True)[::-1]
+    return bridge(lower, split), bridge(upper, split)
+
+
+def incident_sites(graph, site, line, t):
+    """沿子圖的相鄰區域收集事件點上的等距站點，處理多點共圓。"""
+    tied = {site}
+    stack = [site]
+    seen = {site}
+    while stack:
+        for other in graph.neighbors[stack.pop()]:
+            if other in seen:
+                continue
+            seen.add(other)
+            offset, slope = line.constraint(site, other)
+            if offset * t.denominator + slope * t.numerator == 0:
+                tied.add(other)
+                stack.append(other)
+    return tied
+
+
+def trace_merge_chain(left, right, start, finish, split):
+    """沿 Shamos–Hoey 分界折線走訪兩個子圖，保留無界射線直到繪圖。"""
+    chain = {}
+    pair = start
+    while pair not in chain:
+        a, b = pair
+        line = Bisector.between(pair)
+        interval = restrict_edge(line, (None, None), a, left.neighbors[a])
+        if interval is not None:
+            interval = restrict_edge(line, interval, b, right.neighbors[b])
+        if interval is None:
+            raise ValueError("Shamos–Hoey 合併線與目前的左右區域沒有共用邊。")
+        chain[pair] = interval
+        _, upper = interval
+        if upper is None:
+            if pair != finish:
+                raise ValueError("Shamos–Hoey 合併線未到達另一條共同切線。")
+            return chain
+
+        # 在碰撞點沿 +t 離開時，下一組站點是這批等距站點的上凸包橋。
+        # 一般碰撞只換一側，共圓時可同時換兩側。
+        contacts = incident_sites(left, a, line, upper) | incident_sites(right, b, line, upper)
+        outgoing = hull_chain(sorted(contacts, reverse=True), keep_collinear=True)
+        pair = bridge(outgoing[::-1], split)
+    raise ValueError("Shamos–Hoey 合併線重複走訪同一對站點。")
+
+
+def trim_subdiagram(subdiagram, across):
+    edges = {}
+    for pair, interval in subdiagram.edges.items():
+        # 同一條舊邊可由兩個相鄰區域裁切。只需其中一個區域上由
+        # 合併線導入的新邊限制，因為這些就是對側新增且非冗餘的限制。
+        a, b = pair
+        a_neighbors, b_neighbors = across.get(a, ()), across.get(b, ())
+        if len(a_neighbors) <= len(b_neighbors):
+            owner, neighbors = a, a_neighbors
+        else:
+            owner, neighbors = b, b_neighbors
+        if neighbors:
+            interval = restrict_edge(Bisector.between(pair), interval, owner, neighbors)
+        if interval is not None:
+            edges[pair] = interval
+    return edges
+
+
+def visible_edges(edges, scale):
+    """將無界的幾何結果裁至作業畫布，再轉成顯示座標。"""
+    visible = []
+    upper_limit = 2 * SIZE * scale
+    for pair, (lo, hi) in edges.items():
+        line = Bisector.between(pair)
+        for x, v in zip(line.origin, line.direction):
+            if v == 0:
+                if 0 <= x <= upper_limit:
+                    continue
+                break
+            low, high = Fraction(-x, v), Fraction(upper_limit - x, v)
+            if v < 0:
+                low, high = high, low
+            lo = low if lo is None else max(lo, low)
+            hi = high if hi is None else min(hi, high)
+            if lo >= hi:
+                break
+        else:
+            start, end = line.project(lo, scale), line.project(hi, scale)
+            if math.dist(start, end) > EDGE_TOL:
+                visible.append(Edge(tuple(screen_site(p, scale) for p in pair), *sorted((start, end))))
+    return tuple(visible)
+
+
+def screen_site(site, scale):
+    return site[0] / scale, site[1] / scale
+
+
+def input_layer(sites, scale):
+    hull = hull_of_sorted(sites)
+    return Layer(tuple(screen_site(p, scale) for p in sites), tuple(screen_site(p, scale) for p in hull))
+
+
+def with_edges(layer, edges, scale):
+    return Layer(layer.sites, layer.hull, visible_edges(edges, scale))
+
+
+def solve_node(sites, scale, frames, depth):
+    if len(sites) <= 3:
+        diagram = base_diagram(sites)
         if frames is not None:
-            count = len(node.sites)
             detail = {
                 1: "只有一個站點，畫布內沒有分界。",
-                2: "兩個站點的中垂線，把畫布分成兩個區域。",
-                3: "用三組站點對的中垂線裁切區域。共線時只留下相鄰站點的分界。",
-            }[count]
-            frames.append(Frame("基本情況", detail, depth, make_layer(node, cells)))
-        return cells
+                2: "兩個站點的中垂線，把平面分成兩個區域。",
+                3: "保留三個站點間有效的中垂線。共線時留下相鄰站點的分界。",
+            }[len(sites)]
+            frames.append(Frame("基本情況", detail, depth, with_edges(input_layer(sites, scale), diagram.edges, scale)))
+        return diagram
 
-    left, right = node.left, node.right
+    mid = len(sites) // 2
+    left_sites, right_sites = sites[:mid], sites[mid:]
+    split = left_sites[-1]
     if frames is not None:
-        left_input, right_input = make_layer(left), make_layer(right)
-        hull = convex_hull(node.sites)
-        axis = "Y" if node.axis else "X"
+        left_input, right_input = input_layer(left_sites, scale), input_layer(right_sites, scale)
+        hull = tuple(screen_site(p, scale) for p in hull_of_sorted(sites))
         frames.append(Frame(
-            "分割", f"沿 {axis} 座標排序，由中間分成兩個子集，先處理綠色子集。",
+            "分割", "以 X 座標排序後從中間分成左右兩組。X 相同時依 Y 座標排序。",
             depth, left_input, right_input, hull,
         ))
-    left_cells = solve_node(left, frames, depth + 1)
-    right_cells = solve_node(right, frames, depth + 1)
+    left = solve_node(left_sites, scale, frames, depth + 1)
+    right = solve_node(right_sites, scale, frames, depth + 1)
+    start, finish = common_tangents(sites, split)
     if frames is not None:
-        left_before = Layer(left.sites, left_input.hull, cell_edges(left_cells))
-        right_before = Layer(right.sites, right_input.hull, cell_edges(right_cells))
+        left_before = with_edges(left_input, left.edges, scale)
+        right_before = with_edges(right_input, right.edges, scale)
+        bridges = tuple(
+            tuple(screen_site(p, scale) for p in pair) for pair in dict.fromkeys((start, finish))
+        )
+        detail = (
+            "這組站點共線。跨組相鄰站點的中垂線就是整條合併分界。"
+            if start == finish else
+            "金色虛線連接兩組凸包的切點。分界從第一條切線的中垂線進入，從另一條離開。"
+        )
         frames.append(Frame(
-            "子圖就緒", "兩組各自算好。此時的邊界只考慮同組站點，還需要裁切。",
-            depth, left_before, right_before, hull,
+            "共同切線", detail, depth, left_before, right_before, hull, tangents=bridges,
         ))
 
-    for site in left.sites:
-        left_cells[site] = trim_against(left_cells[site], site, right)
-    for site in right.sites:
-        right_cells[site] = trim_against(right_cells[site], site, left)
-    left_cells.update(right_cells)
-
+    chain = trace_merge_chain(left, right, start, finish, split)
+    across = Subdiagram.build(sites, chain).neighbors
+    left_trimmed = trim_subdiagram(left, across)
+    right_trimmed = trim_subdiagram(right, across)
     if frames is not None:
-        left_set = set(left.sites)
-        first, second, seam = [], [], []
-        for edge in cell_edges(left_cells):
-            a, b = edge.sites
-            if (a in left_set) != (b in left_set):
-                seam.append(edge)
-            elif a in left_set:
-                first.append(edge)
-            else:
-                second.append(edge)
-        seam = tuple(seam)
+        seam = visible_edges(chain, scale)
         frames.append(Frame(
-            "合併分界", "粗紅線標出兩組等距的分界。沿著分界裁掉原本落在另一組區域內的邊。",
+            "合併分界", "沿中垂線走到下一條子圖邊，換成相鄰站點後繼續。紅線是走訪得到的分界。",
             depth, left_before, right_before, hull, seam,
         ))
         frames.append(Frame(
-            "裁切完成", "保留裁切後的子圖邊與合併分界，形成這一層的 Voronoi 圖。",
-            depth, Layer(left.sites, left_input.hull, tuple(first)),
-            Layer(right.sites, right_input.hull, tuple(second)), hull, seam,
+            "裁切完成", "沿合併分界裁去子圖跨進對側區域的邊，留下這一層的 Voronoi 圖。",
+            depth, with_edges(left_input, left_trimmed, scale), with_edges(right_input, right_trimmed, scale), hull, seam,
         ))
-    return left_cells
+    return Subdiagram.build(sites, left_trimmed | right_trimmed | chain)
 
 
 def solve_voronoi(points, record_steps=False):
@@ -259,15 +338,22 @@ def solve_voronoi(points, record_steps=False):
     sites = tuple(sorted(set(points)))
     if not sites:
         return Diagram(Layer((), ()), ())
-    root = Partition.split(sites)
+    exact, scale = exact_sites(sites)
     frames = [] if record_steps else None
-    cells = solve_node(root, frames, 0)
-    child_hulls = (convex_hull(root.left.sites), convex_hull(root.right.sites)) if root.left else ()
-    return Diagram(make_layer(root, cells), tuple(frames) if frames is not None else (), child_hulls)
+    diagram = solve_node(exact, scale, frames, 0)
+    mid = len(exact) // 2
+    child_hulls = ()
+    if len(exact) > 3:
+        child_hulls = tuple(
+            tuple(screen_site(p, scale) for p in hull_of_sorted(half))
+            for half in (exact[:mid], exact[mid:])
+        )
+    layer = with_edges(input_layer(exact, scale), diagram.edges, scale)
+    return Diagram(layer, tuple(frames) if frames is not None else (), child_hulls)
 
 
 def voronoi_vertices(edges):
-    """合併浮點裁切造成的微小端點差，找出畫布內至少三條邊交會的位置。"""
+    """在顯示精度內找出畫布內至少三條邊交會的位置。"""
     counts = {}
     for edge in edges:
         for x, y in edge.start, edge.end:
@@ -384,6 +470,7 @@ SOLO = "#24594d"
 LEFT = "#19736a"
 RIGHT = "#8d571a"
 SEAM = "#b83d31"
+TANGENT = "#916200"
 HULL = "#53598e"
 MERGED_HULL = "#894778"
 BODY = "Microsoft JhengHei UI"
@@ -394,7 +481,7 @@ TEXT_FILES = [("文字檔案", "*.txt"), ("所有檔案", "*.*")]
 class VoronoiGUI:
     def __init__(self, root):
         self.root = root
-        root.title("Voronoi｜幾何工作台")
+        root.title("Voronoi｜Shamos–Hoey 幾何工作台")
         root.configure(bg=BG)
         root.geometry("1110x828")
         root.minsize(790, 675)
@@ -831,6 +918,8 @@ class VoronoiGUI:
     def update_legend(self, frame, showing_result):
         if frame and frame.right:
             items = [(LEFT, "子集 A"), (RIGHT, "子集 B")]
+            if frame.tangents:
+                items.append((TANGENT, "共同切線"))
             if frame.seam:
                 items.append((SEAM, "合併分界"))
         elif showing_result or frame:
@@ -890,6 +979,8 @@ class VoronoiGUI:
                 self.draw_point(point, "#c8d1c5", 2)
             for layer, color in layers:
                 self.draw_edges(layer.edges, color if frame.right else INK, 1.2)
+            for tangent in frame.tangents:
+                self.draw_hull(tangent, TANGENT, (7, 4))
             self.draw_edges(frame.seam, SEAM, 2.6)
             if self.show_merged_hull.get():
                 self.draw_hull(frame.merged_hull or frame.left.hull, MERGED_HULL, (4, 4))
