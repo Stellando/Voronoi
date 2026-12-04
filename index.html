@@ -50,7 +50,7 @@
             border-bottom: 1px solid var(--line);
         }
         .masthead b { letter-spacing: .04em; }
-        .masthead nav { display: flex; flex-wrap: wrap; column-gap: 1.5rem; font-size: .88rem; }
+        .masthead nav { display: flex; flex-wrap: wrap; gap: .2rem 1.1rem; font-size: .88rem; }
         .masthead nav a { text-decoration: none; }
         .masthead nav a:hover { text-decoration: underline; }
         .hero {
@@ -58,7 +58,7 @@
             grid-template-columns: minmax(0, .83fr) minmax(0, 1.17fr);
             align-items: center;
             gap: clamp(1.5rem, 4.5vw, 4.25rem);
-            padding-block: clamp(2.6rem, 6vw, 5.1rem);
+            padding-block: clamp(2.3rem, 4.3vw, 3.8rem);
         }
         .hero h1 {
             margin-left: -.045em;
@@ -164,9 +164,12 @@
         <header class="masthead" id="top">
             <b>計算幾何 · 期末專題</b>
             <nav aria-label="報告章節">
-                <a href="#manual">操作</a>
-                <a href="#design">演算法</a>
-                <a href="#test">測試</a>
+                <a href="#specs">軟體規格書</a>
+                <a href="#manual">軟體說明</a>
+                <a href="#design">程式設計</a>
+                <a href="#test">測試結果</a>
+                <a href="#ai">AI 使用方式</a>
+                <a href="#conclusion">結論與心得</a>
                 <a href="#appendix">附錄</a>
             </nav>
         </header>
@@ -177,49 +180,75 @@
                     <h1 id="report-title">Voronoi<span>圖</span></h1>
                     <p class="subtitle">Shamos–Hoey 分治實作</p>
                     <p class="intro">給定平面上的一組站點，把每個位置分給最近的站點。這個 Windows 工作台可以直接顯示結果，也可以逐步查看兩張子圖如何合併。</p>
-                    <p class="byline"><strong>吳少棠</strong> <span>資訊工程學系 碩一</span> <span class="mono">M143040047</span></p>
+                    <p class="byline"><strong>吳少棠（Wu Shao-Tang）</strong> <span>資訊工程學系 碩二</span> <span class="mono">M143040047</span></p>
                     <div class="actions">
                         <a class="download" href="M143040047.exe" download>下載 Windows 執行檔</a>
                         <a href="M143040047.py" download>Python 原始碼</a>
                     </div>
                 </div>
                 <figure class="hero-figure">
-                    <a href="shamos-hoey-workbench.png" aria-label="開啟完整尺寸的 Shamos–Hoey 工作台截圖">
-                        <img src="shamos-hoey-workbench.png" width="1110" height="828" alt="逐步模式最後一幀。紅線是左右子圖的合併分界，紫色虛線是合併凸包。">
+                    <a href="submission-workbench.png" aria-label="開啟完整尺寸的合併前工作台截圖">
+                        <img src="submission-workbench.png" width="1110" height="905" alt="逐步模式停在最外層合併前，左子圖為綠色，右子圖為棕色，金色虛線為共同切線。">
                     </a>
-                    <figcaption>圖 1　25 個站點的合併結果。紅色分界兩側保留裁切後的子圖邊，點選圖片可放大。</figcaption>
+                    <figcaption>圖 1　9 個站點的測試範例。Step by step 停在最外層合併之前，左右子圖以綠、棕兩色顯示。點選圖片可放大。</figcaption>
                 </figure>
             </section>
 
-            <section class="chapter" id="manual">
-                <header><h2>操作與規格</h2><p>Windows 10／11<br>Python 3.9 以上可執行原始碼</p></header>
+            <section class="chapter" id="specs">
+                <header><h2>軟體規格書</h2><p>輸入、輸出、操作與測試規劃</p></header>
                 <div class="chapter-body">
-                    <p>下載後雙擊執行檔，或在檔案所在資料夾執行 <code>python M143040047.py</code>。程式使用 Python 標準函式庫與 Tkinter 視窗介面。</p>
                     <div class="two-col">
                         <div>
-                            <h3>畫出 Voronoi 圖</h3>
-                            <ol>
-                                <li>點擊畫布取點，或用「載入點集」讀取文字檔。多組資料可用「上一組／下一組」切換，原始輸入可在「查看座標」核對。</li>
-                                <li>用「直接完成」看結果，或用「逐步執行」看過程。方向鍵、上／下一步與下方滑桿可切換畫面。</li>
-                                <li>依需要顯示凸包、合併凸包或頂點。結果可匯出為文字檔，也可匯入原先的 P／E 檔。</li>
-                            </ol>
+                            <h3>功能與介面</h3>
+                            <ul>
+                                <li>視窗畫布至少 600 × 600 像素，可以用滑鼠點選站點。小視窗可捲動畫布。</li>
+                                <li>Run 從目前狀態執行到最後。Step by step 每次停在下一個合併前，以不同顏色顯示左右子圖。</li>
+                                <li>可獨立切換凸包、合併凸包及 Voronoi 頂點，也可匯出或匯入結果文字檔。</li>
+                            </ul>
                         </div>
                         <div class="formats">
                             <h3>文字檔格式</h3>
-                            <p>每組先寫點數，再逐行寫 <code>X Y</code>。<code>#</code> 後為註解，<code>0</code> 結束整份測資。顯示畫布為 600 × 600。</p>
+                            <p>每組先寫點數，再逐行寫 <code>X Y</code>。<code>#</code> 後為註解，讀到 <code>0</code> 時忽略其後內容。</p>
                             <pre aria-label="點集檔案範例"><code>3
 100 200
 150 250
 300 400
 0</code></pre>
-                            <p>匯出以 <code>P x y</code> 表示站點，<code>E x1 y1 x2 y2</code> 表示線段，座標採整數並依字典序排序。</p>
+                            <p>匯出先寫站點 <code>P x y</code>，再寫線段 <code>E x1 y1 x2 y2</code>。端點與兩類紀錄都依字典序排列。座標採整數，射線裁至畫布邊界。</p>
                         </div>
                     </div>
+                    <h3>軟體測試規劃</h3>
+                    <ul>
+                        <li>以課程的兩份輸入檔、兩份輸出範例和自行測試的 9 點輸入，檢查多組切換、結束標記、座標顯示與 P／E 匯入匯出。</li>
+                        <li>以 4 點以上的一般案例逐次暫停，確認停止點在合併之前。中途按 Run，將續跑結果與直接 Run 比對。</li>
+                        <li>以共線、共圓、重複點、格點及大點集檢查漏邊、錯邊與計算時間。以解壓後的程式驗證可獨立開啟。</li>
+                    </ul>
+                </div>
+            </section>
+
+            <section class="chapter" id="manual">
+                <header><h2>軟體說明</h2><p>Windows x64 執行檔<br>Python 3.9 以上可執行原始碼</p></header>
+                <div class="chapter-body">
+                    <p>先解壓縮到同一個資料夾，再雙擊 <code>M143040047.exe</code>。執行檔含 Python 與 Tkinter。若以原始碼開啟，在檔案所在資料夾執行 <code>python M143040047.py</code>，使用含 Tkinter 的 Python 安裝。</p>
+                    <ol>
+                        <li>點擊畫布取點，或用「載入點集」選 <code>.in</code> 或 <code>.txt</code>。右側顯示輸入座標及組別，下方顯示點數。</li>
+                        <li>按 <strong>Step by step</strong> 停在合併前。再按一次會執行這次合併，接著停在下一次合併前。方向鍵與滑桿可回看已執行的步驟。按 <strong>Run</strong> 就從暫停處算到最後。</li>
+                        <li>結果出現後可以匯出文字檔。按「下一組」可留待手動切換，走到 <code>0</code> 時會顯示「讀入點數為零，檔案測試停止」。</li>
+                    </ol>
+                    <details>
+                        <summary>助教重新建置執行檔</summary>
+                        <div class="archive">
+                            <p>繳交程式集中在單一 <code>M143040047.py</code>。建置環境為 Windows 11、CPython 3.13.5 x64 與 PyInstaller 6.16.0。開啟 PowerShell，切換至原始碼所在資料夾後執行以下指令。</p>
+                            <pre><code>python -m pip install pyinstaller==6.16.0
+python -m PyInstaller --onefile --windowed --noupx --optimize 2 --exclude-module ssl --exclude-module _hashlib --name M143040047 M143040047.py</code></pre>
+                            <p>建置完成後，執行檔在 <code>dist/M143040047.exe</code>。</p>
+                        </div>
+                    </details>
                 </div>
             </section>
 
             <section class="chapter" id="design">
-                <header><h2>演算法</h2><p>分割、找切線、走分界、裁子圖</p></header>
+                <header><h2>程式設計</h2><p>Shamos–Hoey 分治</p></header>
                 <div class="chapter-body">
                     <p>主程式的 <code>solve_voronoi</code> 統一處理兩種執行模式。重複座標共用同一個區域，原始點數與座標仍可查看及匯出。</p>
                     <ol class="sequence">
@@ -228,20 +257,21 @@
                         <li><div><h3>追蹤分界折線</h3><p><code>trace_merge_chain</code> 沿目前站點對的中垂線走到下一個子圖交點，再換成相鄰站點。共圓交點會一起處理等距的站點。</p></div></li>
                         <li><div><h3>裁切後合併</h3><p><code>trim_subdiagram</code> 裁掉落入另一組區域的舊邊，並接上分界。最後由 <code>visible_edges</code> 把無界射線裁到畫布上。</p></div></li>
                     </ol>
-                    <p>運算用整數與分數判斷交點先後，繪圖時才轉成顯示座標。逐步模式會記錄共同切線、合併分界及裁切結果，供畫面回放。<a href="https://euro.ecom.cmu.edu/people/faculty/mshamos/1975ClosestPoint.pdf">Shamos &amp; Hoey, <cite>Closest-Point Problems</cite>（1975）</a></p>
+                    <p><code>Subdiagram</code> 儲存鄰接站點及每條邊的有效參數範圍，未限定的端點各自表示正、負無窮。<code>Bisector</code> 將比較距離寫成一維的不等式，運算用整數與分數判斷碰撞先後，繪圖時才轉成顯示座標。</p>
+                    <p><code>Calculation</code> 保留遞迴程序。左右子圖完成後會先讓出執行權，等下一次按鍵再做這次合併。畫面可回看共同切線、合併分界與裁切結果。<a href="https://euro.ecom.cmu.edu/people/faculty/mshamos/1975ClosestPoint.pdf">Shamos &amp; Hoey, <cite>Closest-Point Problems</cite>（1975）</a></p>
                 </div>
             </section>
 
             <section class="chapter" id="test">
-                <header><h2>測試結果</h2><p>Windows 11 64 位元 · Python 3.13</p></header>
+                <header><h2>軟體測試與實驗結果</h2><p>AMD Ryzen 7 8845HS<br>16 GB RAM · Windows 11 x64<br>CPython 3.13.5 · PyInstaller 6.16.0</p></header>
                 <div class="chapter-body">
-                    <p>原有兩份作業測資共 40 組皆通過。對隨機大點集，逐邊與 SciPy 的獨立結果核對，兩組的畫布內分界與端點均一致。</p>
+                    <p>課程的兩份輸入檔各 20 組皆通過。自行測試的 9 點案例在三次「合併前」暫停後，按 Run 完成第三次合併並匯出 17 條邊。課程提供的兩份 P／E 範例也可讀入。大型隨機點集的分界與端點曾與 SciPy 的獨立結果核對一致，本次另外核對新版的邊數並重測時間。</p>
                     <div class="table-scroll">
                         <table class="numbers">
                             <thead><tr><th scope="col">輸入</th><th scope="col">可見邊數</th><th scope="col">直接計算</th><th scope="col">核對結果</th></tr></thead>
                             <tbody>
-                                <tr><th scope="row">1,200 筆隨機點</th><td>3,464</td><td>0.34 秒</td><td>邊與端點一致</td></tr>
-                                <tr><th scope="row">5,000 筆隨機點</th><td>14,600</td><td>1.65 秒</td><td>邊與端點一致</td></tr>
+                                <tr><th scope="row">1,200 筆隨機點</th><td>3,464</td><td>0.33 秒</td><td>邊數一致</td></tr>
+                                <tr><th scope="row">5,000 筆隨機點</th><td>14,600</td><td>1.48 秒</td><td>邊數一致</td></tr>
                                 <tr><th scope="row">1,200 個垂直共線點</th><td>1,199</td><td>—</td><td>相鄰點產生平行分界</td></tr>
                                 <tr><th scope="row">36 個共圓點</th><td>36</td><td>—</td><td>共用 1 個 Voronoi 頂點</td></tr>
                                 <tr><th scope="row">40 × 40 規則格點</th><td>3,120</td><td>—</td><td>1,521 個內部頂點</td></tr>
@@ -250,27 +280,56 @@
                     </div>
                     <p class="small">秒數為本機單次純計算，未計入讀檔、繪圖或回放。另測全重複點、近共線點與 3 × 3 格點的 511 個非空子集。</p>
                     <h3>結果觀察</h3>
-                    <p>初版曾把 10 個垂直共線點畫成 8 條分界，其中 2 條位置也不正確。這組測資改版後得到預期的 9 條分界。逐步畫面能先核對共同切線，再檢查合併分界和裁切結果，便於指出錯誤發生在哪個階段。</p>
+                    <p>初版曾把 10 個垂直共線點畫成 8 條分界，其中 2 條位置也不正確。這組測資改版後得到預期的 9 條分界。5,000 筆是本報告已驗證的大型測試規模。逐步模式會留存已產生的畫面，點數更多時可使用 Run 減少快照用量。</p>
+                    <p class="small">本次在 Windows 11 驗證自足執行檔能啟動，助教的 Windows 10 測試環境待實機測試。封裝已排除未用到的加密模組，壓縮檔仍高於課程建議的 5 MB。</p>
+                </div>
+            </section>
+
+            <section class="chapter" id="ai">
+                <header><h2>AI 工具使用方式</h2><p>使用工具為 ChatGPT（Codex）</p></header>
+                <div class="chapter-body">
+                    <p>初版的 Voronoi 程式由我自行撰寫，包含視窗操作、檔案讀取及早期分治實作。以下說明後續整理及修訂時使用 AI 的方式。</p>
+                    <ul>
+                        <li><strong>介面美感與操作。</strong> 用 AI 調整配色、按鈕與圖層配置，讓輸入資料、畫布和逐步控制更容易區分。</li>
+                        <li><strong>演算法討論與理解。</strong> 和 AI 討論 Shamos–Hoey 如何從共同切線出發、沿中垂線換站點，以及共線與共圓時的處理方式。</li>
+                        <li><strong>程式修訂、除錯與驗證。</strong> AI 協助實作新版的分界追蹤、特殊點處理，以及合併前的暫停與續跑。也用來重現漏邊、設計測資、核對結果和檢查繳交格式。</li>
+                        <li><strong>網頁製作。</strong> 用 AI 整理報告架構、製作網頁版面，並補上實際操作截圖與測資下載連結。</li>
+                    </ul>
+                </div>
+            </section>
+
+            <section class="chapter" id="conclusion">
+                <header><h2>結論與心得</h2></header>
+                <div class="chapter-body">
+                    <p>除了最後的 Voronoi 圖，合併前的畫面也能用來檢查左右子圖是不是已經各自正確。這個停點在除錯時特別有用，能先看共同切線，再追查哪一次合併產生漏邊。</p>
+                    <p>目前的合併會檢查當前兩個區域的鄰邊。之後可整理走訪順序，減少重複檢查，並用更多固定分布的測資評估大型輸入的時間和記憶體。原始的專題心得可在附錄展開閱讀。</p>
                 </div>
             </section>
 
             <section class="chapter" id="appendix">
-                <header><h2>檔案與附錄</h2></header>
+                <header><h2>附錄</h2><p>原始碼、輸入與輸出</p></header>
                 <div class="chapter-body">
                     <ul class="files">
                         <li><a href="M143040047.exe" download><strong>Windows 執行檔</strong><span class="mono">M143040047.exe</span></a></li>
-                        <li><a href="M143040047.py" download><strong>獨立 Python 原始碼</strong><span class="mono">M143040047.py</span></a></li>
+                        <li><a href="M143040047.py" download><strong>程式原始碼合併檔</strong><span class="mono">M143040047.py</span></a></li>
+                        <li><a href="fixtures/input/M143040047.in" download><strong>自行測試的 9 點輸入</strong><span class="mono">M143040047.in</span></a></li>
+                        <li><a href="fixtures/output/M143040047.txt" download><strong>9 點對應的程式輸出</strong><span class="mono">M143040047.txt</span></a></li>
                         <li><a href="含註解.txt" download><strong>原始測資</strong><span>含註解.txt</span></a></li>
                         <li><a href="不含註解.txt" download><strong>原始測資</strong><span>不含註解.txt</span></a></li>
                         <li><a href="output.txt" download><strong>點與線段的輸出範例</strong><span class="mono">output.txt</span></a></li>
                     </ul>
+                    <p class="small"><a href="https://nsysucbyang.github.io/my-site/course/algo/algo_report.htm">課程成果報告規定</a> · <a href="https://nsysucbyang.github.io/my-site/course/algo/sample_a.txt">課程輸出範例 A</a> · <a href="https://nsysucbyang.github.io/my-site/course/algo/sample_b.txt">課程輸出範例 B</a></p>
                     <details>
                         <summary>原作業報告、測試圖片與心得</summary>
                         <div class="archive">
                             <p class="small">以下依改版前的報告保留原文及截圖。現行操作、程式結構和驗證結果可看上方各節。</p>
+                            <figure>
+                                <img src="shamos-hoey-workbench.png" width="1110" height="828" alt="上一版工作台中 25 個站點的裁切完成畫面，包含紅色合併分界。">
+                                <figcaption>上一版的 25 點合併結果。可對照新版在合併前的暫停畫面。</figcaption>
+                            </figure>
                             <header id="archive-info">
                                     <h2>Term Project: Voronoi Diagram Generator</h2>
-                                    <p><strong>系級：</strong> 資訊工程學系 碩一</p>
+                                    <p><strong>系級：</strong> 資訊工程學系 碩二</p>
                                     <p><strong>姓名：</strong> 吳少棠 (Wu Shao-Tang)</p>
                                     <p><strong>學號：</strong> M143040047</p>
                                 </header>

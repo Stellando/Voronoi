@@ -1,6 +1,7 @@
-# -*- coding: utf-8 -*-
 # $LAN=PYTHON$
-# M143040047 吳少棠
+# -*- coding: utf-8 -*-
+# Copyright © 吳少棠 (Wu Shao-Tang), M143040047
+# Python 3.13.5 x64 / Windows 11 / PyInstaller 6.16.0；原始碼支援 Python 3.9+。
 """Shamos–Hoey Voronoi 分治演示。僅使用 Python 標準函式庫。"""
 
 from __future__ import annotations
@@ -279,7 +280,7 @@ def with_edges(layer, edges, scale):
 def solve_node(sites, scale, frames, depth):
     if len(sites) <= 3:
         diagram = base_diagram(sites)
-        if frames is not None:
+        if frames is not None and sites:
             detail = {
                 1: "只有一個站點，畫布內沒有分界。",
                 2: "兩個站點的中垂線，把平面分成兩個區域。",
@@ -298,8 +299,8 @@ def solve_node(sites, scale, frames, depth):
             "分割", "以 X 座標排序後從中間分成左右兩組。X 相同時依 Y 座標排序。",
             depth, left_input, right_input, hull,
         ))
-    left = solve_node(left_sites, scale, frames, depth + 1)
-    right = solve_node(right_sites, scale, frames, depth + 1)
+    left = yield from solve_node(left_sites, scale, frames, depth + 1)
+    right = yield from solve_node(right_sites, scale, frames, depth + 1)
     start, finish = common_tangents(sites, split)
     if frames is not None:
         left_before = with_edges(left_input, left.edges, scale)
@@ -313,8 +314,10 @@ def solve_node(sites, scale, frames, depth):
             "金色虛線連接兩組凸包的切點。分界從第一條切線的中垂線進入，從另一條離開。"
         )
         frames.append(Frame(
-            "共同切線", detail, depth, left_before, right_before, hull, tangents=bridges,
+            "合併前", detail, depth, left_before, right_before, hull, tangents=bridges,
         ))
+        # 兩張子圖已完成。保留遞迴堆疊，等下一次 Step by step 或 Run 才合併。
+        yield
 
     chain = trace_merge_chain(left, right, start, finish, split)
     across = Subdiagram.build(sites, chain).neighbors
@@ -333,23 +336,37 @@ def solve_node(sites, scale, frames, depth):
     return Subdiagram.build(sites, left_trimmed | right_trimmed | chain)
 
 
+class Calculation:
+    """同一個分治程序可以跑到下一個合併前，或接續執行到結束。"""
+
+    def __init__(self, points, record_steps):
+        # 重複座標共用一個區域，GUI 仍保留原始資料供檢視及匯出。
+        sites = tuple(sorted(set(points)))
+        self.sites, self.scale = exact_sites(sites) if sites else ((), 1)
+        self.frames = [] if record_steps else None
+        self.work = solve_node(self.sites, self.scale, self.frames, 0)
+
+    def advance(self, pause_before_merge):
+        while True:
+            try:
+                next(self.work)
+            except StopIteration as complete:
+                sites, scale = self.sites, self.scale
+                mid = len(sites) // 2
+                child_hulls = ()
+                if len(sites) > 3:
+                    child_hulls = tuple(
+                        tuple(screen_site(p, scale) for p in hull_of_sorted(half))
+                        for half in (sites[:mid], sites[mid:])
+                    )
+                layer = with_edges(input_layer(sites, scale), complete.value.edges, scale)
+                return Diagram(layer, tuple(self.frames or ()), child_hulls)
+            if pause_before_merge:
+                return None
+
+
 def solve_voronoi(points, record_steps=False):
-    # 重複座標共用同一個區域；檔案輸出仍保留原來的點資料。
-    sites = tuple(sorted(set(points)))
-    if not sites:
-        return Diagram(Layer((), ()), ())
-    exact, scale = exact_sites(sites)
-    frames = [] if record_steps else None
-    diagram = solve_node(exact, scale, frames, 0)
-    mid = len(exact) // 2
-    child_hulls = ()
-    if len(exact) > 3:
-        child_hulls = tuple(
-            tuple(screen_site(p, scale) for p in hull_of_sorted(half))
-            for half in (exact[:mid], exact[mid:])
-        )
-    layer = with_edges(input_layer(exact, scale), diagram.edges, scale)
-    return Diagram(layer, tuple(frames) if frames is not None else (), child_hulls)
+    return Calculation(points, record_steps).advance(pause_before_merge=False)
 
 
 def voronoi_vertices(edges):
@@ -382,8 +399,9 @@ def coordinates(fields, count, line):
     return values
 
 
-def parse_groups(text):
+def parse_point_file(text):
     groups = []
+    stopped = False
     lines = iter(records(text))
     for line, fields in lines:
         try:
@@ -394,6 +412,7 @@ def parse_groups(text):
         except ValueError:
             raise ValueError(f"第 {line} 行應為非負整數點數。") from None
         if count == 0:
+            stopped = True
             break
         group = []
         for _ in range(count):
@@ -403,9 +422,13 @@ def parse_groups(text):
             point_line, values = row
             group.append(coordinates(values, 2, point_line))
         groups.append(group)
-    if not groups:
+    if not groups and not stopped:
         raise ValueError("檔案裡沒有可讀取的點集。")
-    return groups
+    return groups, stopped
+
+
+def parse_groups(text):
+    return parse_point_file(text)[0]
 
 
 def parse_result(text):
@@ -476,6 +499,8 @@ MERGED_HULL = "#894778"
 BODY = "Microsoft JhengHei UI"
 MONO = "Consolas"
 TEXT_FILES = [("文字檔案", "*.txt"), ("所有檔案", "*.*")]
+POINT_FILES = [("測試輸入", ("*.in", "*.txt")), ("所有檔案", "*.*")]
+END_OF_POINTS = "讀入點數為零，檔案測試停止"
 
 
 class VoronoiGUI:
@@ -483,14 +508,19 @@ class VoronoiGUI:
         self.root = root
         root.title("Voronoi｜Shamos–Hoey 幾何工作台")
         root.configure(bg=BG)
-        root.geometry("1110x828")
+        root.geometry("1110x905")
         root.minsize(790, 675)
 
         self.points = []
         self.groups = []
         self.group_index = -1
+        self.has_terminator = False
+        self.reached_terminator = False
         self.source = "手動取點"
         self.diagram = None
+        self.calculation = None
+        self.frames = ()
+        self.coordinate_snapshot = ()
         self.mode = "edit"
         self.frame_index = 0
         self.pending = False
@@ -571,8 +601,17 @@ class VoronoiGUI:
         self.coord_label = self.label(top, "x   —    y   —", bg="#eef0e6", fg=INK, face=MONO)
         self.coord_label.pack(side=tk.RIGHT, padx=14)
 
-        self.canvas = tk.Canvas(stage, bg=PAPER, highlightthickness=0, cursor="crosshair", width=480, height=420)
-        self.canvas.pack(fill=tk.BOTH, expand=True)
+        viewport = tk.Frame(stage, bg=PAPER)
+        viewport.pack(fill=tk.BOTH, expand=True)
+        viewport.grid_columnconfigure(0, weight=1)
+        viewport.grid_rowconfigure(0, weight=1)
+        self.canvas = tk.Canvas(viewport, bg=PAPER, highlightthickness=0, cursor="crosshair", width=480, height=420)
+        self.canvas.grid(row=0, column=0, sticky="nsew")
+        vertical = ttk.Scrollbar(viewport, command=self.canvas.yview)
+        vertical.grid(row=0, column=1, sticky="ns")
+        horizontal = ttk.Scrollbar(viewport, orient=tk.HORIZONTAL, command=self.canvas.xview)
+        horizontal.grid(row=1, column=0, sticky="ew")
+        self.canvas.configure(xscrollcommand=horizontal.set, yscrollcommand=vertical.set)
         self.canvas.bind("<Configure>", self.schedule_redraw)
         self.canvas.bind("<Button-1>", self.add_point)
         self.canvas.bind("<Motion>", self.update_cursor)
@@ -612,9 +651,9 @@ class VoronoiGUI:
 
         self.rule(side)
         compute = self.section(side, "計算")
-        self.run_button = self.button(compute, "直接完成", lambda: self.start_compute(False), primary=True)
+        self.run_button = self.button(compute, "Run", lambda: self.start_compute(False), primary=True)
         self.run_button.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
-        self.step_button = self.button(compute, "逐步執行", lambda: self.start_compute(True))
+        self.step_button = self.button(compute, "Step by step", lambda: self.start_compute(True))
         self.step_button.pack(side=tk.LEFT, fill=tk.X, expand=True)
 
         self.phase_label = self.label(side, "準備點集", fg=ACCENT, bold=True, anchor="w")
@@ -644,11 +683,23 @@ class VoronoiGUI:
         self.clear_button = self.button(tools, "清空畫布", self.clear_points)
         self.clear_button.pack(side=tk.LEFT, fill=tk.X, expand=True)
 
+        self.rule(side)
+        coordinates = tk.Frame(side, bg=PANEL)
+        coordinates.pack(fill=tk.BOTH, expand=True)
+        self.label(coordinates, "輸入座標", bold=True, anchor="w").pack(fill=tk.X, pady=(0, 4))
+        position_scroll = ttk.Scrollbar(coordinates)
+        position_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self.position_list = tk.Listbox(coordinates, height=3, bg=BG, fg=WHITE,
+                                       font=(MONO, 9), relief=tk.FLAT, highlightthickness=0,
+                                       yscrollcommand=position_scroll.set, exportselection=False)
+        self.position_list.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        position_scroll.configure(command=self.position_list.yview)
+
         footer = tk.Frame(self.root, bg=BG)
         footer.pack(fill=tk.X, padx=22, pady=(8, 10))
         self.metrics = self.label(footer, bg=BG, fg=ACCENT, anchor="w")
         self.metrics.pack(side=tk.LEFT)
-        self.label(footer, "V 直接完成   S 逐步執行   ← → 切換步驟",
+        self.label(footer, "V Run   S Step by step   ← → 回看   Esc 返回點集",
                    bg=BG, fg=MUTED, anchor="e", size=9).pack(side=tk.RIGHT)
 
     def bind_keys(self):
@@ -657,11 +708,11 @@ class VoronoiGUI:
     def on_key(self, event):
         actions = {
             "v": lambda: self.start_compute(False),
-            "s": lambda: self.move_frame(1) if self.mode == "step" else self.start_compute(True),
+            "s": lambda: self.start_compute(True),
             "left": lambda: self.move_frame(-1),
             "right": lambda: self.move_frame(1),
             "home": lambda: self.set_frame(0),
-            "end": lambda: self.set_frame(len(self.diagram.frames) - 1) if self.mode == "step" else None,
+            "end": lambda: self.set_frame(len(self.frames) - 1),
             "escape": self.exit_steps,
             "e": self.export_result,
             "i": self.load_result,
@@ -676,23 +727,29 @@ class VoronoiGUI:
         self.points = list(points)
         self.source = source
         self.diagram = None
+        self.calculation = None
+        self.frames = ()
         self.mode = "edit"
         self.frame_index = 0
+        self.reached_terminator = not self.points and self.has_terminator
+        self.canvas.xview_moveto(0)
+        self.canvas.yview_moveto(0)
         self.refresh()
 
     def load_points(self):
         if self.pending:
             return
-        path = filedialog.askopenfilename(parent=self.root, title="載入點集", filetypes=TEXT_FILES)
+        path = filedialog.askopenfilename(parent=self.root, title="載入點集", filetypes=POINT_FILES)
         if not path:
             return
         try:
-            groups = parse_groups(Path(path).read_text(encoding="utf-8-sig"))
+            groups, stopped = parse_point_file(Path(path).read_text(encoding="utf-8-sig"))
         except (OSError, ValueError) as error:
             messagebox.showerror("無法載入點集", str(error), parent=self.root)
             return
-        self.groups, self.group_index = groups, 0
-        self.replace_points(groups[0], Path(path).name)
+        self.groups, self.group_index = groups, 0 if groups else -1
+        self.has_terminator = stopped
+        self.replace_points(groups[0] if groups else [], Path(path).name)
 
     def load_result(self):
         if self.pending:
@@ -706,16 +763,22 @@ class VoronoiGUI:
             messagebox.showerror("無法匯入結果", str(error), parent=self.root)
             return
         self.groups, self.group_index = [], -1
-        self.points, self.source = points, Path(path).name
+        self.has_terminator = False
+        self.replace_points(points, Path(path).name)
         self.diagram = Diagram(Layer(tuple(sorted(set(points))), convex_hull(points), edges), ())
         self.mode = "imported"
         self.refresh()
 
     def change_group(self, delta):
+        if self.pending:
+            return
         target = self.group_index + delta
-        if not self.pending and 0 <= target < len(self.groups):
+        if 0 <= target < len(self.groups):
             self.group_index = target
             self.replace_points(self.groups[target], self.source)
+        elif delta > 0 and self.groups and target == len(self.groups) and self.has_terminator:
+            self.reached_terminator = True
+            self.refresh()
 
     def export_result(self):
         if self.pending or self.diagram is None:
@@ -735,6 +798,7 @@ class VoronoiGUI:
     def clear_points(self):
         if not self.pending:
             self.groups, self.group_index = [], -1
+            self.has_terminator = False
             self.replace_points([], "手動取點")
 
     def show_coordinates(self):
@@ -762,7 +826,8 @@ class VoronoiGUI:
 
     def local_point(self, event):
         left, top, scale = self.plot
-        x, y = (event.x - left) / scale, (event.y - top) / scale
+        x = (self.canvas.canvasx(event.x) - left) / scale
+        y = (self.canvas.canvasy(event.y) - top) / scale
         return (x, y) if 0 <= x <= SIZE and 0 <= y <= SIZE else None
 
     def update_cursor(self, event):
@@ -778,50 +843,61 @@ class VoronoiGUI:
             return
         self.points.append(tuple(round(value) for value in point))
         self.diagram = None
+        self.calculation = None
+        self.frames = ()
         self.mode = "edit"
         self.refresh()
 
     def start_compute(self, step):
         if self.pending or not self.points:
             return
-        if self.diagram is not None and self.mode != "imported" and (not step or self.diagram.frames):
-            if step and self.mode != "step":
-                self.frame_index = 0
-            self.mode = "step" if step else "result"
+        if not step and self.calculation is None and self.diagram is not None and self.mode != "imported":
+            self.mode = "result"
             self.refresh()
             return
 
+        if self.calculation is None:
+            self.diagram = None
+            self.frames = ()
+            self.mode = "edit"
         self.pending = True
         self.refresh()
         points = tuple(self.points)
-        threading.Thread(target=self.compute, args=(points, step), daemon=True).start()
+        threading.Thread(target=self.compute, args=(points, self.calculation, step), daemon=True).start()
         self.root.after(35, self.finish_compute)
 
-    def compute(self, points, step):
+    def compute(self, points, calculation, step):
         start = time.perf_counter()
         try:
-            result = solve_voronoi(points, record_steps=step)
+            if calculation is None:
+                calculation = Calculation(points, record_steps=step)
+            result = calculation.advance(pause_before_merge=step)
         except Exception as error:
-            self.result_queue.put((None, step, 0, error))
+            self.result_queue.put((None, None, step, 0, error))
         else:
-            self.result_queue.put((result, step, time.perf_counter() - start, None))
+            self.result_queue.put((calculation, result, step, time.perf_counter() - start, None))
 
     def finish_compute(self):
         try:
-            result, step, duration, error = self.result_queue.get_nowait()
+            calculation, result, step, duration, error = self.result_queue.get_nowait()
         except queue.Empty:
             self.root.after(35, self.finish_compute)
             return
         self.pending = False
         if error is not None:
+            self.calculation = None
+            self.frames = ()
+            self.mode = "edit"
             self.refresh()
             messagebox.showerror("計算失敗", str(error), parent=self.root)
             return
         self.diagram = result
-        self.frame_index = 0
+        self.calculation = calculation if result is None else None
+        self.frames = tuple(calculation.frames or ())
+        self.frame_index = max(0, len(self.frames) - 1)
         self.mode = "step" if step else "result"
         self.refresh()
-        if not step:
+        if not step and not self.reached_terminator:
             self.detail_label.configure(text=f"計算完成 · {duration:.3f} 秒\n可開啟圖層或匯出結果。")
 
     def move_frame(self, delta):
@@ -834,13 +910,15 @@ class VoronoiGUI:
     def set_frame(self, index):
         if self.pending or self.mode != "step":
             return
-        index = max(0, min(index, len(self.diagram.frames) - 1))
+        index = max(0, min(index, len(self.frames) - 1))
         if index != self.frame_index:
             self.frame_index = index
             self.refresh()
 
     def exit_steps(self):
         if not self.pending and self.mode == "step":
+            self.calculation = None
+            self.frames = ()
             self.mode = "edit"
             self.refresh()
 
@@ -849,11 +927,11 @@ class VoronoiGUI:
         diagram = self.diagram
         working = self.pending
         stepping = self.mode == "step"
-        frame = diagram.frames[self.frame_index] if stepping else None
+        frame = self.frames[self.frame_index] if stepping else None
         showing_result = self.mode in ("result", "imported")
         result_edges = diagram.layer.edges if showing_result else ()
         phase = "準備點集"
-        detail = "點擊畫布取點，或載入文字檔。接著選擇直接完成或逐步執行。"
+        detail = "點擊畫布取點，或載入文字檔。Run 執行到最後，Step by step 在每次合併前暫停。"
         if working:
             phase, detail = "計算中…", f"正在處理 {len(self.points):,} 個輸入點。"
         elif frame:
@@ -864,9 +942,18 @@ class VoronoiGUI:
         elif self.mode == "imported":
             phase, detail = "已匯入結果", "目前顯示檔案中的 P／E 資料。也可以用原始站點重新計算。"
         elif self.points:
-            detail = "點集已就緒。直接完成可查看結果，逐步執行可觀察每次分割與合併。"
+            detail = "點集已就緒。Run 顯示結果，Step by step 跑到下一個合併前。"
 
-        duplicates = len(self.points) - len(set(self.points))
+        if self.reached_terminator and not working:
+            detail = END_OF_POINTS
+
+        points = tuple(self.points)
+        if points != self.coordinate_snapshot:
+            self.position_list.delete(0, tk.END)
+            for index, (x, y) in enumerate(points, 1):
+                self.position_list.insert(tk.END, f"{index:>4}  ({x:g}, {y:g})")
+            self.coordinate_snapshot = points
+        duplicates = len(points) - len(set(points))
         self.phase_label.configure(text=phase)
         self.detail_label.configure(text=detail)
         self.canvas.configure(cursor="watch" if working else "arrow" if stepping else "crosshair")
@@ -877,9 +964,6 @@ class VoronoiGUI:
             source = source[:22] + "…" + source[-10:]
         self.source_label.configure(text=source)
         self.group_label.configure(text=f"{self.group_index + 1}/{len(self.groups)}" if self.groups else "—")
-        self.step_button.configure(text="返回點集" if stepping else "逐步執行",
-                                   command=self.exit_steps if stepping else lambda: self.start_compute(True))
-
         if frame:
             visible_edges = len(frame.left.edges) + (len(frame.right.edges) if frame.right else 0) + len(frame.seam)
             edge_summary = f"此步 {visible_edges:,} 條線段"
@@ -894,7 +978,7 @@ class VoronoiGUI:
             metrics.append(edge_summary)
         self.metrics.configure(text="   ·   ".join(metrics))
 
-        step_total = len(diagram.frames) if stepping else 0
+        step_total = len(self.frames) if stepping else 0
         self.updating_slider = True
         self.timeline.configure(to=max(2, step_total))
         self.timeline.set(self.frame_index + 1 if stepping else 1)
@@ -903,7 +987,8 @@ class VoronoiGUI:
         for widget, enabled in (
             (self.load_button, True), (self.import_button, True),
             (self.prev_group_button, self.group_index > 0),
-            (self.next_group_button, self.group_index + 1 < len(self.groups)),
+            (self.next_group_button, self.group_index + 1 < len(self.groups)
+             or bool(self.groups and self.has_terminator and not self.reached_terminator)),
             (self.run_button, bool(self.points)), (self.step_button, bool(self.points)),
             (self.clear_button, bool(self.points) or diagram is not None),
             (self.coords_button, bool(self.points)), (self.export_button, diagram is not None),
@@ -954,7 +1039,9 @@ class VoronoiGUI:
         canvas = self.canvas
         canvas.delete("all")
         width, height = canvas.winfo_width(), canvas.winfo_height()
-        size = max(1, min(width - 74, height - 62))
+        width, height = max(width, SIZE + 74), max(height, SIZE + 62)
+        canvas.configure(scrollregion=(0, 0, width, height))
+        size = min(width - 74, height - 62)
         x0, y0 = (width - size) / 2 + 6, (height - size) / 2 - 3
         self.plot = x0, y0, size / SIZE
         x1, y1 = self.screen_point((SIZE, SIZE))
@@ -970,7 +1057,7 @@ class VoronoiGUI:
         canvas.create_text(x0 - 8, y0 - 13, text="Y", fill=INK, font=(MONO, 10, "bold"))
 
         if self.mode == "step":
-            frame = self.diagram.frames[self.frame_index]
+            frame = self.frames[self.frame_index]
             layers = [(frame.left, LEFT if frame.right else SOLO)]
             if frame.right:
                 layers.append((frame.right, RIGHT))
