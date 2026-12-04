@@ -527,7 +527,6 @@ class VoronoiGUI:
         root.title("Voronoi｜Shamos–Hoey 幾何工作台")
         root.configure(bg=BG)
         root.geometry("1110x905")
-        root.minsize(790, 675)
 
         self.points = []
         self.groups = []
@@ -544,7 +543,8 @@ class VoronoiGUI:
         self.pending = False
         self.result_queue = queue.SimpleQueue()
         self.redraw_job = None
-        self.updating_slider = False
+        self.compute_poll = None
+        self.timeline_position = tk.DoubleVar(value=1)
         self.plot = (0., 0., 1.)
         self.show_hull = tk.BooleanVar(value=False)
         self.show_merged_hull = tk.BooleanVar(value=False)
@@ -553,6 +553,7 @@ class VoronoiGUI:
         self.configure_styles()
         self.build_layout()
         self.bind_keys()
+        self.root.bind("<Destroy>", self.cancel_callbacks, add="+")
         self.refresh()
 
     def configure_styles(self):
@@ -646,14 +647,14 @@ class VoronoiGUI:
         self.next_step_button.pack(side=tk.LEFT, padx=(5, 9))
         self.frame_count = self.label(playback, "— / —", face=MONO, fg=MUTED, width=11)
         self.frame_count.pack(side=tk.RIGHT)
-        self.timeline = ttk.Scale(playback, from_=1, to=1, command=self.seek_frame,
+        self.timeline = ttk.Scale(playback, from_=1, to=2,
+                                  variable=self.timeline_position, command=self.seek_frame,
                                   style="Workbench.Horizontal.TScale")
         self.timeline.pack(side=tk.LEFT, fill=tk.X, expand=True)
 
         side = tk.Frame(work, bg=PANEL, padx=15, pady=12, width=281,
                         highlightthickness=1, highlightbackground=RULE)
         side.grid(row=0, column=1, rowspan=2, sticky="ns")
-        side.pack_propagate(False)
 
         data = self.section(side, "資料")
         self.load_button = self.button(data, "載入點集", self.load_points)
@@ -664,7 +665,7 @@ class VoronoiGUI:
         self.prev_group_button.pack(side=tk.LEFT)
         self.next_group_button = self.button(group, "下一組 ›", lambda: self.change_group(1))
         self.next_group_button.pack(side=tk.RIGHT)
-        self.group_label = self.label(group, "—", fg=MUTED, face=MONO)
+        self.group_label = self.label(group, "—", fg=MUTED, face=MONO, width=7)
         self.group_label.pack(expand=True)
 
         self.rule(side)
@@ -719,6 +720,16 @@ class VoronoiGUI:
         self.metrics.pack(side=tk.LEFT)
         self.label(footer, "V Run   S Step by step   ← 上一步   → 下一步   Esc 返回點集",
                    bg=BG, fg=MUTED, anchor="e", size=9).pack(side=tk.RIGHT)
+
+        # 依目前字體與 DPI 量出按鈕所需寬度，避免高縮放時控制項被截斷。
+        self.root.update_idletasks()
+        side_width = max(281, side.winfo_reqwidth())
+        min_width = side_width + playback.winfo_reqwidth() + 59
+        min_height = side.winfo_reqheight() + header.winfo_reqheight() + footer.winfo_reqheight() + 42
+        side.pack_propagate(False)
+        side.configure(width=side_width)
+        self.detail_label.configure(wraplength=side_width - 32)
+        self.root.minsize(max(790, min_width), max(675, min_height))
 
     def bind_keys(self):
         self.root.bind("<Key>", self.on_key)
@@ -885,7 +896,7 @@ class VoronoiGUI:
         self.refresh()
         points = tuple(self.points)
         threading.Thread(target=self.compute, args=(points, self.calculation, step), daemon=True).start()
-        self.root.after(35, self.finish_compute)
+        self.compute_poll = self.root.after(35, self.finish_compute)
 
     def compute(self, points, calculation, step):
         start = time.perf_counter()
@@ -899,10 +910,11 @@ class VoronoiGUI:
             self.result_queue.put((calculation, result, step, time.perf_counter() - start, None))
 
     def finish_compute(self):
+        self.compute_poll = None
         try:
             calculation, result, step, duration, error = self.result_queue.get_nowait()
         except queue.Empty:
-            self.root.after(35, self.finish_compute)
+            self.compute_poll = self.root.after(35, self.finish_compute)
             return
         self.pending = False
         if error is not None:
@@ -935,8 +947,11 @@ class VoronoiGUI:
         )
 
     def seek_frame(self, value):
-        if not self.updating_slider:
+        if not self.pending and self.mode == "step":
             self.set_frame(round(float(value)) - 1)
+            # 拖到尚未產生的畫面時，停在目前可回看的最後一步。
+            # 透過變數同步滑桿，不會再次觸發拖曳事件。
+            self.timeline_position.set(self.frame_index + 1)
 
     def set_frame(self, index):
         if self.pending or self.mode != "step":
@@ -1018,11 +1033,12 @@ class VoronoiGUI:
         self.metrics.configure(text="   ·   ".join(metrics))
 
         available_steps = len(self.frames) if stepping else 0
-        self.updating_slider = True
-        self.timeline.configure(to=max(2, available_steps))
-        self.timeline.set(self.frame_index + 1 if stepping else 1)
-        self.updating_slider = False
         total = step_count(len(points) - duplicates) if stepping else 0
+        # 使用總步數作為滑桿刻度，避免每次產生新畫面就改變比例。
+        scale_end = max(2, total)
+        if float(self.timeline.cget("to")) != scale_end:
+            self.timeline.configure(to=scale_end)
+        self.timeline_position.set(self.frame_index + 1 if stepping else 1)
         self.frame_count.configure(text=f"{self.frame_index + 1:,}/{total:,}" if stepping else "— / —")
         for widget, enabled in (
             (self.load_button, True), (self.import_button, True),
@@ -1069,6 +1085,12 @@ class VoronoiGUI:
     def schedule_redraw(self, _event=None):
         if self.redraw_job is None:
             self.redraw_job = self.root.after_idle(self.draw)
+
+    def cancel_callbacks(self, event):
+        if event.widget is self.root:
+            for job in (self.redraw_job, self.compute_poll):
+                if job is not None:
+                    self.root.after_cancel(job)
 
     def screen_point(self, point):
         left, top, scale = self.plot
