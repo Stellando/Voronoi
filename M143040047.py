@@ -699,7 +699,7 @@ class VoronoiGUI:
         footer.pack(fill=tk.X, padx=22, pady=(8, 10))
         self.metrics = self.label(footer, bg=BG, fg=ACCENT, anchor="w")
         self.metrics.pack(side=tk.LEFT)
-        self.label(footer, "V Run   S Step by step   ← → 回看   Esc 返回點集",
+        self.label(footer, "V Run   S Step by step   ← 上一步   → 下一步   Esc 返回點集",
                    bg=BG, fg=MUTED, anchor="e", size=9).pack(side=tk.RIGHT)
 
     def bind_keys(self):
@@ -901,7 +901,17 @@ class VoronoiGUI:
             self.detail_label.configure(text=f"計算完成 · {duration:.3f} 秒\n可開啟圖層或匯出結果。")
 
     def move_frame(self, delta):
+        # 先回放現有畫面。在最新停點往前時，讓同一個計算程序繼續。
+        if delta > 0 and self.can_resume_step():
+            self.start_compute(True)
+            return
         self.set_frame(self.frame_index + delta)
+
+    def can_resume_step(self):
+        return (
+            self.mode == "step" and self.calculation is not None
+            and self.frame_index + 1 == len(self.frames)
+        )
 
     def seek_frame(self, value):
         if not self.updating_slider:
@@ -927,6 +937,7 @@ class VoronoiGUI:
         diagram = self.diagram
         working = self.pending
         stepping = self.mode == "step"
+        resume_step = self.can_resume_step()
         frame = self.frames[self.frame_index] if stepping else None
         showing_result = self.mode in ("result", "imported")
         result_edges = diagram.layer.edges if showing_result else ()
@@ -937,6 +948,10 @@ class VoronoiGUI:
         elif frame:
             phase = f"{frame.phase}  ·  深度 {frame.depth}"
             detail = frame.detail
+            if resume_step:
+                phase = f"合併前暫停  ·  深度 {frame.depth}"
+            elif self.calculation is None and self.frame_index + 1 == len(self.frames):
+                phase = "逐步執行完成"
         elif self.mode == "result":
             phase, detail = "結果就緒", "可切換圖層、匯出結果，或直接點擊畫布繼續取點。"
         elif self.mode == "imported":
@@ -959,6 +974,9 @@ class VoronoiGUI:
         self.canvas.configure(cursor="watch" if working else "arrow" if stepping else "crosshair")
         mode = {"edit": "點集", "step": "逐步執行", "result": "完整結果", "imported": "匯入結果"}[self.mode]
         self.mode_label.configure(text=mode)
+        finished_steps = stepping and self.calculation is None
+        self.step_button.configure(text="重新逐步" if finished_steps else "Step by step")
+        self.next_step_button.configure(style="Run.Workbench.TButton" if resume_step else "Workbench.TButton")
         source = self.source
         if len(source) > 35:
             source = source[:22] + "…" + source[-10:]
@@ -993,7 +1011,7 @@ class VoronoiGUI:
             (self.clear_button, bool(self.points) or diagram is not None),
             (self.coords_button, bool(self.points)), (self.export_button, diagram is not None),
             (self.back_step_button, stepping and self.frame_index > 0),
-            (self.next_step_button, stepping and self.frame_index + 1 < step_total),
+            (self.next_step_button, stepping and (self.frame_index + 1 < step_total or resume_step)),
             (self.timeline, step_total > 1),
         ):
             widget.state(["!disabled"] if enabled and not working else ["disabled"])
